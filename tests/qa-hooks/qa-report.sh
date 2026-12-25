@@ -54,6 +54,14 @@ con "installed-disk report hook, phase $PHASE"
     cat "$TCE/tc-auto-install-verify.log" 2>&1
     echo "## processes (aterm, tc-install-disk)"; ps | grep -E 'aterm|tc-install-disk' | grep -v grep
     echo "marker after: $([ -e "$MARK" ] && echo yes || echo no)"
+    # tc-wireless runs at desktop start; with no Wi-Fi device it gives up after 20 s.
+    n=0
+    until grep -qE 'no wireless device|left alone|asking for the Wi-Fi menu|^connected' /tmp/tc-wireless.log 2>/dev/null; do
+        n=$((n + 1)); [ "$n" -gt 90 ] && break
+        sleep 1
+    done
+    echo "## tc-wireless after ${n} s"; cat /tmp/tc-wireless.log 2>&1
+    echo "bluetoothd pid: $(pidof bluetoothd)"
     echo "## explicit verify"
     tc-install-disk --verify < /dev/null
     echo "VERIFY_EXIT=$?"

@@ -175,6 +175,52 @@ K)
     mkdir -p "$R/installer-logs"; cp /tmp/tc-install-logs/* "$R/installer-logs/" 2>/dev/null
     after "$D" "$D" K3
     ;;
+W)
+    # Wi-Fi and Bluetooth on the stick (normal boot entry). QEMU has no Wi-Fi or Bluetooth device, so this proves
+    # the parts that need none: every extension loads, the drivers load, the firmware files sit where udev's
+    # firmware.sh looks, bluetoothd runs, and tc-wireless finds no Wi-Fi device and opens no window.
+    wait_x
+    n=0
+    until grep -qE 'no wireless device|left alone|asking for the Wi-Fi menu|^connected' /tmp/tc-wireless.log 2>/dev/null; do
+        n=$((n + 1)); [ "$n" -gt 90 ] && break
+        sleep 1
+    done
+    sleep 3
+    {
+        echo "## tc-wireless after ${n} s"; cat /tmp/tc-wireless.log
+        echo "## processes"; ps | grep -E 'bluetoothd|dbus-daemon|aterm|wifi' | grep -v grep
+        echo "bluetoothd pid: $(pidof bluetoothd)"
+        echo "filetool.lst has var/lib/bluetooth: $(grep -cx 'var/lib/bluetooth' /opt/.filetool.lst)"
+        echo "## bluetoothctl show"; su tc -c "timeout 15 bluetoothctl show" 2>&1
+    } > "$R/W1-wireless.txt" 2>&1
+    {
+        L="$(dirname "$(cat /etc/sysconfig/cde)")/onboot.lst"
+        echo "onboot.lst: $L, $(grep -c . "$L") entries"
+        for e in $(tr -d '\r' < "$L"); do [ -e "/usr/local/tce.installed/${e%.tcz}" ] || echo "NOT LOADED: $e"; done
+        for e in wireless-$(uname -r) bluetooth-$(uname -r) wpa_supplicant-dbus wireless_tools; do
+            echo "dependency $e: $([ -e "/usr/local/tce.installed/$e" ] && echo loaded || echo MISSING)"
+        done
+        echo "## commands"; for c in wifi.sh wpa_supplicant iwconfig iwlist bluetoothctl; do echo "$c: $(command -v $c)"; done
+    } > "$R/W2-extensions.txt" 2>&1
+    {
+        for m in iwlwifi ath9k ath10k_pci ath11k_pci rtw88_8822ce rtw89_8852ae brcmfmac mt7921e mwifiex_pcie btusb btintel btrtl btmtk; do
+            modprobe "$m" > /dev/null 2>&1 && echo "modprobe $m: ok" || echo "modprobe $m: FAILED"
+        done
+        echo "user-mode firmware loader: $([ -d /sys/class/firmware ] && echo yes || echo no)"
+    } > "$R/W3-modules.txt" 2>&1
+    {
+        # family glob: one or more files expected in /lib/firmware or /usr/local/lib/firmware
+        for g in 'iwlwifi-7265D-*.ucode' 'iwlwifi-8265-*.ucode' 'iwlwifi-9260-*.ucode' 'iwlwifi-cc-a0-*.ucode' \
+                 'iwlwifi-so-a0-gf-a0*' 'intel/ibt-*' 'ath10k/QCA6174/hw3.0/*' 'ath11k/WCN6855/hw2.0/*' \
+                 'qca/rampatch_*' 'rtw88/rtw8822c_fw.bin' 'rtw89/rtw8852a_fw.bin' 'rtl_bt/rtl8822cu_fw.bin' \
+                 'brcm/brcmfmac43602-pcie.bin' 'mediatek/WIFI_RAM_CODE_MT7961_1.bin' 'mediatek/BT_RAM_CODE_MT7961_1_2_hdr.bin' \
+                 'mrvl/pcie8897_uapsta.bin' 'regulatory.db'; do
+            c=0
+            for d in /lib/firmware /usr/local/lib/firmware; do for f in $d/$g; do [ -e "$f" ] && c=$((c + 1)); done; done
+            echo "firmware $g: $c"
+        done
+    } > "$R/W4-firmware.txt" 2>&1
+    ;;
 *)
     # Other phases boot an installed disk. If this stick hook runs there, the stick was booted.
     say "STICK HOOK RAN in phase $PHASE: this boot came from the USB stick"

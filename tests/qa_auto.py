@@ -17,7 +17,8 @@ D  installed disk + the stick attached: still boots from the disk
 F  stick + blank disk: --bios --home         G, G2  that disk under SeaBIOS twice: /home/tc survives
 H  stick + NVMe disk + ext4 data disk: two candidates; guided install to the NVMe disk
 I  the NVMe disk alone                       K  the ISO as a CD under SeaBIOS: install to a blank disk
-L  that disk alone under SeaBIOS
+L  that disk alone under SeaBIOS             W  stick, normal boot: Wi-Fi and Bluetooth extensions, drivers,
+                                                firmware files, bluetoothd, no Wi-Fi window without a device
 """
 import glob
 import hashlib
@@ -266,6 +267,9 @@ def installed_checks(name, serial, r, model, first_boot, uefi=True, stick_attach
     else:
         check(f"{name}: later boot: no marker", "marker at start: no" in rep, True)
     check(f"{name}: tc-install-disk --verify exits 0", "VERIFY_EXIT=0" in rep, True)
+    check(f"{name}: tc-wireless at desktop start: bluetoothd running, no Wi-Fi device, so no Wi-Fi menu",
+          ("bluetoothd running" in rep, bool(re.search(r"^bluetoothd pid: \d+", rep, re.M)),
+           "no wireless device after 20 s" in rep, "asking for the Wi-Fi menu" in rep), (True, True, True, False))
 
 
 def session_C():
@@ -367,7 +371,29 @@ def session_L():
     installed_checks("L", serial, r, ISOK["model"], first_boot=True, uefi=False)
 
 
-ORDER = ["A", "M", "B", "C", "D", "F", "G", "G2", "H", "I", "K", "L"]
+def session_W():
+    serial, r = boot("W", "W", [dict(STICK, boot=0)], res_tce=True)
+    print(r.get("qa-test.log", "(no qa-test.log)"))
+    w1, w2, w3, w4 = (r.get(f, "") for f in ("W1-wireless.txt", "W2-extensions.txt", "W3-modules.txt", "W4-firmware.txt"))
+    print(w1, w2, w3, w4, sep="\n")
+    check("W1: tc-wireless ran: bluetoothd running, no Wi-Fi device after 20 s, no Wi-Fi menu asked",
+          ("bluetoothd running" in w1, "no wireless device after 20 s" in w1, "asking for the Wi-Fi menu" in w1), (True, True, False))
+    check("W1: bluetoothd and dbus-daemon processes, no Wi-Fi setup window",
+          (bool(re.search(r"^bluetoothd pid: \d+", w1, re.M)), "dbus-daemon" in w1, "Wi-Fi setup" in w1), (True, True, False))
+    check("W1: bluetoothctl reaches bluetoothd (no controller in QEMU)", "No default controller available" in w1, True)
+    check("W1: /var/lib/bluetooth is in the Backup list", "filetool.lst has var/lib/bluetooth: 1" in w1, True)
+    entries = re.search(r"onboot.lst: \S+, (\d+) entries", w2)
+    check("W2: onboot.lst has the base, Wi-Fi/Bluetooth and installer entries (more than 60)", bool(entries) and int(entries.group(1)) > 60, True)
+    check("W2: every onboot.lst extension loaded", re.findall(r"NOT LOADED: \S+", w2), [])
+    check("W2: kernel-module and Wi-Fi dependencies loaded", re.findall(r"dependency \S+: MISSING", w2), [])
+    check("W2: wifi.sh, wpa_supplicant, iwconfig, iwlist, bluetoothctl on the PATH", re.findall(r"^(\S+): $", w2, re.M), [])
+    check("W3: every Wi-Fi and Bluetooth driver tried loads", re.findall(r"modprobe (\S+): FAILED", w3), [])
+    check("W4: firmware for each family is in /lib/firmware or /usr/local/lib/firmware",
+          re.findall(r"^firmware (\S+): 0$", w4, re.M), [])
+    check("W4: 17 firmware families checked", len(re.findall(r"^firmware \S+: \d+$", w4, re.M)), 17)
+
+
+ORDER = ["A", "M", "B", "C", "D", "F", "G", "G2", "H", "I", "K", "L", "W"]
 
 if __name__ == "__main__":
     for s in sys.argv[1:] or ORDER:

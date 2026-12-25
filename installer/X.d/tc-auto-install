@@ -1,8 +1,11 @@
 # /usr/local/etc/X.d/tc-auto-install, from tc-auto-install.tcz (tinycore-autoinstall, GPL-2.0).
 # Tiny Core's ~/.xsession sources every file in /usr/local/etc/X.d when the desktop starts, as the tc user.
-# This one opens a terminal in two cases and does nothing otherwise:
+# This one opens a terminal in these cases:
 #   1. the stick was booted with its "Install Tiny Core" menu entry (boot code tcinstall): the guided installer
 #   2. the first boot of a freshly installed disk (marker file in its tce dir): the install check (--verify)
+#   3. any boot but the installer's: tc-wireless starts Bluetooth and reconnects Wi-Fi; when there is a Wi-Fi
+#      device, no connection and no saved network that works, it opens the Wi-Fi menu (wifi.sh). A network
+#      saved there is backed up to the tce dir at once (filetool.sh -b) when that dir is on a disk.
 # Sourced, not run: no exit, and everything started here goes to the background.
 if command -v aterm >/dev/null 2>&1 && [ ! -e /tmp/.tc-auto-install-xd ]; then
     : > /tmp/.tc-auto-install-xd                 # once per boot, even if the desktop restarts
@@ -16,6 +19,16 @@ if command -v aterm >/dev/null 2>&1 && [ ! -e /tmp/.tc-auto-install-xd ]; then
                 aterm -geometry 110x30 -title "Tiny Core install check" -e sudo /usr/local/bin/tc-install-disk --verify --guided &
             fi
             unset tc_ai_tce
+            (
+                sudo /usr/local/bin/tc-wireless
+                [ $? = 3 ] || exit 0
+                aterm -geometry 90x30 -title "Wi-Fi setup" -e sudo /usr/local/bin/wifi.sh
+                # wifi.sh appends a network to ~/wifi.db only after it got an address there
+                if [ -s "$HOME/wifi.db" ] && [ "$HOME/wifi.db" -nt /tmp/.tc-auto-install-xd ] &&
+                   [ "$(readlink /etc/sysconfig/tcedir)" != /tmp/tce ]; then
+                    filetool.sh -b >> /tmp/tc-wireless.log 2>&1 && echo "wifi.db saved by filetool.sh -b" >> /tmp/tc-wireless.log
+                fi
+            ) &
             ;;
     esac
 fi

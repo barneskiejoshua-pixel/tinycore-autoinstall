@@ -2,13 +2,15 @@
 """Downloads for build.sh, each checked against the md5 the Tiny Core mirror publishes next to it.
 
 usage: fetch.py file URL OUT_DIR          URL and URL.md5.txt; keeps a cached copy whose md5 still matches
-       fetch.py tcz REPO_URL NAME.tcz OUT_DIR
+       fetch.py tcz REPO_URL NAME.tcz OUT_DIR [KERNEL_VERSION]
                                           an extension and every dependency it needs (NAME.tcz.dep, recursive),
-                                          each with its .md5.txt; prints the load order, dependencies first
+                                          each with its .md5.txt; prints the load order, dependencies first.
+                                          KERNEL_VERSION (e.g. 6.18.2-tinycore64) stands in for KERNEL in
+                                          dependency names, as tce-load does with `uname -r` at load time
 
 Every request has a 30 s timeout and up to 5 attempts with exponential backoff and jitter (GETs only, so a
-retry cannot repeat a write). Exit 2 on an md5 mismatch, 3 on a dependency that names KERNEL (it would need
-the target's `uname -r`).
+retry cannot repeat a write). Exit 2 on an md5 mismatch, 3 on a dependency that names KERNEL when no
+KERNEL_VERSION was given.
 """
 import hashlib
 import random
@@ -63,7 +65,7 @@ def fetch_checked(url: str, out: Path) -> Path:
     return dest
 
 
-def fetch_tcz(repo: str, root: str, out: Path) -> None:
+def fetch_tcz(repo: str, root: str, out: Path, kver: str = "") -> None:
     repo = repo.rstrip("/")
     deps: dict[str, list[str]] = {}
     queue = [root]
@@ -76,6 +78,7 @@ def fetch_tcz(repo: str, root: str, out: Path) -> None:
             sys.exit(3)
         raw = get(f"{repo}/{name}.dep", missing_ok=True)
         names = [l.strip() for l in raw.decode().splitlines() if l.strip()] if raw else []
+        names = [n.replace("KERNEL", kver) if kver else n for n in names]   # the .dep file itself keeps KERNEL
         deps[name] = [d if d.endswith(".tcz") else d + ".tcz" for d in names]
         if raw is not None:
             out.mkdir(parents=True, exist_ok=True)
@@ -99,8 +102,8 @@ def fetch_tcz(repo: str, root: str, out: Path) -> None:
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "file":
         fetch_checked(sys.argv[2], Path(sys.argv[3]))
-    elif len(sys.argv) == 5 and sys.argv[1] == "tcz":
-        fetch_tcz(sys.argv[2], sys.argv[3], Path(sys.argv[4]))
+    elif len(sys.argv) in (5, 6) and sys.argv[1] == "tcz":
+        fetch_tcz(sys.argv[2], sys.argv[3], Path(sys.argv[4]), sys.argv[5] if len(sys.argv) == 6 else "")
     else:
         print(__doc__)
         sys.exit(64)

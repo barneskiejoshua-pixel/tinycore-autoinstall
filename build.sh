@@ -4,8 +4,9 @@
 #   ./build.sh       ->  out/TinyCorePure64-17.0-autoinstall.iso  (+ .md5.txt, .sha256.txt, .manifest.txt)
 #
 # Everything Tiny Core is downloaded from the Tiny Core mirror and checked against its published md5:
-# the TinyCorePure64-17.0 ISO and the extensions the installer needs (gdisk, util-linux, dosfstools,
-# efibootmgr, syslinux and their dependencies). GRUB comes from this machine's grub-efi-amd64-bin.
+# the TinyCorePure64-17.0 ISO, the extensions the installer needs (gdisk, util-linux, dosfstools,
+# efibootmgr, syslinux and their dependencies), and Wi-Fi and Bluetooth: the kernel modules, wifi.sh, bluez and
+# every wireless and Bluetooth firmware package. GRUB comes from this machine's grub-efi-amd64-bin.
 # Needs (Debian/Ubuntu package names): xorriso grub-efi-amd64-bin grub-common squashfs-tools dosfstools mtools
 # python3. Runs as a normal user, no root. Set TC_MIRROR to use another Tiny Core mirror.
 set -euo pipefail
@@ -19,6 +20,12 @@ ISO=TinyCorePure64-17.0.iso
 ISO_URL=$MIRROR/17.x/x86_64/archive/17.0/$ISO
 TCZ_REPO=$MIRROR/17.x/x86_64/tcz
 TOOLS="gdisk util-linux dosfstools efibootmgr syslinux"
+# Loaded at boot (cde/onboot.lst), so the stick and the installed disk both have them. Firmware: every Wi-Fi and
+# Bluetooth package in the 17.x repository (about 250 MB), so no laptop needs a download to get online.
+WIRELESS="wifi wireless-regdb bluez
+    firmware-iwlwifi firmware-iwl8000 firmware-iwl9000 firmware-iwlax20x firmware-intel firmware-ipw2100 firmware-ipw2200
+    firmware-atheros firmware-qca firmware-rtlwifi firmware-rtl_bt firmware-broadcom_bcm43xx firmware-openfwwf
+    firmware-mediatek firmware-ralinkwifi firmware-marvel firmware-ti-connectivity firmware-wlan firmware-zd1211"
 NAME=TinyCorePure64-17.0-autoinstall
 
 die() { echo "build.sh: $*" >&2; exit 1; }
@@ -41,10 +48,14 @@ rm -f "$W/iso/boot/isolinux/boot.cat"                      # xorriso writes a ne
 # The original ISO's MBR boot code (432 bytes): it matches Tiny Core's ISOLINUX 4.05.
 dd if="$DL/$ISO" of="$W/isohdpfx.bin" bs=432 count=1 status=none
 echo "unpacked: $(find "$W/iso" -type f | wc -l) files; cde/optional has $(ls "$W/iso/cde/optional"/*.tcz | wc -l) extensions"
+# The kernel's `uname -r`, for the -KERNEL extensions (wireless-, bluetooth-): its module directory in the initrd.
+KVER=$(gzip -dc "$W/iso/boot/corepure64.gz" | grep -a -o 'lib/modules/[0-9][0-9.]*-tinycore64' | sed -n '1s#lib/modules/##p')
+[ -n "$KVER" ] || die "no lib/modules/<version> in boot/corepure64.gz"
+echo "kernel: $KVER"
 
-step "3. Installer tools from the extension repository"
-for t in $TOOLS; do
-    python3 -I tools/fetch.py tcz "$TCZ_REPO" "$t.tcz" "$DL/tcz"
+step "3. Installer tools, Wi-Fi and Bluetooth from the extension repository"
+for t in $TOOLS $WIRELESS; do
+    python3 -I tools/fetch.py tcz "$TCZ_REPO" "$t.tcz" "$DL/tcz" "$KVER"
 done
 added=0
 for f in "$DL"/tcz/*.tcz; do
@@ -56,18 +67,21 @@ for f in "$DL"/tcz/*.tcz; do
     [ -e "$f.dep" ] && cp "$f.dep" "$W/iso/cde/optional/"
     added=$((added + 1))
 done
-echo "added $added extensions to cde/optional (not loaded at boot; the installer loads them when it runs)"
+echo "added $added extensions to cde/optional (the installer tools are not loaded at boot; it loads them when it runs)"
+[ -z "$(tail -c 1 "$W/iso/cde/onboot.lst")" ] || echo >> "$W/iso/cde/onboot.lst"         # no final newline
+for t in $WIRELESS; do
+    grep -qx "$t.tcz" "$W/iso/cde/onboot.lst" || printf '%s.tcz\n' "$t" >> "$W/iso/cde/onboot.lst"
+done
+echo "onboot.lst: $(grep -c . "$W/iso/cde/onboot.lst") entries, Wi-Fi and Bluetooth included"
 
-step "4. tc-auto-install.tcz (tc-install-disk + the desktop hook), loaded at boot"
+step "4. tc-auto-install.tcz (tc-install-disk, tc-wireless, the desktop hook), loaded at boot"
 rm -rf "$W/tcz-root"
 install -D -m 755 installer/tc-auto-install.sh "$W/tcz-root/usr/local/bin/tc-install-disk"
+install -D -m 755 installer/tc-wireless.sh "$W/tcz-root/usr/local/bin/tc-wireless"
 install -D -m 644 installer/X.d/tc-auto-install "$W/tcz-root/usr/local/etc/X.d/tc-auto-install"
 mksquashfs "$W/tcz-root" "$W/iso/cde/optional/tc-auto-install.tcz" -noappend -all-root -no-xattrs >/dev/null
 ( cd "$W/iso/cde/optional" && md5sum tc-auto-install.tcz > tc-auto-install.tcz.md5.txt )
-if ! grep -qx 'tc-auto-install.tcz' "$W/iso/cde/onboot.lst"; then
-    [ -z "$(tail -c 1 "$W/iso/cde/onboot.lst")" ] || echo >> "$W/iso/cde/onboot.lst"     # no final newline
-    printf 'tc-auto-install.tcz\n' >> "$W/iso/cde/onboot.lst"
-fi
+grep -qx 'tc-auto-install.tcz' "$W/iso/cde/onboot.lst" || printf 'tc-auto-install.tcz\n' >> "$W/iso/cde/onboot.lst"
 unsquashfs -l "$W/iso/cde/optional/tc-auto-install.tcz" | sed -n 's#^squashfs-root#  #p' | grep -v '^  $'
 
 step "5. tc-install/: the installer and the installed disk's GRUB"

@@ -74,10 +74,11 @@ for t in $WIRELESS; do
 done
 echo "onboot.lst: $(grep -c . "$W/iso/cde/onboot.lst") entries, Wi-Fi and Bluetooth included"
 
-step "4. tc-auto-install.tcz (tc-install-disk, tc-wireless, the desktop hook), loaded at boot"
+step "4. tc-auto-install.tcz (tc-install-disk, tc-wireless, tc-net, the desktop hook), loaded at boot"
 rm -rf "$W/tcz-root"
 install -D -m 755 installer/tc-auto-install.sh "$W/tcz-root/usr/local/bin/tc-install-disk"
 install -D -m 755 installer/tc-wireless.sh "$W/tcz-root/usr/local/bin/tc-wireless"
+install -D -m 755 installer/tc-net.sh "$W/tcz-root/usr/local/bin/tc-net"
 install -D -m 644 installer/X.d/tc-auto-install "$W/tcz-root/usr/local/etc/X.d/tc-auto-install"
 mksquashfs "$W/tcz-root" "$W/iso/cde/optional/tc-auto-install.tcz" -noappend -all-root -no-xattrs >/dev/null
 ( cd "$W/iso/cde/optional" && md5sum tc-auto-install.tcz > tc-auto-install.tcz.md5.txt )
@@ -106,9 +107,13 @@ cp grub/grub.cfg "$W/iso/boot/grub/grub.cfg"
 echo "Marker for GRUB search: TinyCorePure64-17.0 hybrid BIOS+UEFI ISO" > "$W/iso/boot/grub/tc17-hybrid.mark"
 echo "efiboot.img: $efi_kib KiB"
 
-step "7. BIOS menu: the install entry in isolinux.cfg"
+step "7. BIOS menu: tce=/tce norestore on every entry, and the install entry, in isolinux.cfg"
+# Same boot codes as grub/grub.cfg (see the note there): the stick never loads a tce dir or backup from the disks.
+sed -i '/^APPEND / { / tce=/! s/$/ tce=\/tce norestore/ }' "$W/iso/boot/isolinux/isolinux.cfg"
 grep -q '^LABEL tcinstall' "$W/iso/boot/isolinux/isolinux.cfg" || cat isolinux/install-entry.cfg >> "$W/iso/boot/isolinux/isolinux.cfg"
-grep -n '^LABEL\|^MENU LABEL' "$W/iso/boot/isolinux/isolinux.cfg"
+[ "$(grep -c '^APPEND ' "$W/iso/boot/isolinux/isolinux.cfg")" = "$(grep -c '^APPEND .* tce=/tce norestore$' "$W/iso/boot/isolinux/isolinux.cfg")" ] \
+    || die "an isolinux.cfg APPEND line lacks tce=/tce norestore"
+grep -n '^LABEL\|^MENU LABEL\|^APPEND' "$W/iso/boot/isolinux/isolinux.cfg"
 
 step "8. The hybrid ISO (CD and USB stick, BIOS and UEFI)"
 # -l -J: ISOLINUX 4.05 looks files up by their full ISO 9660 names; 8.3 names make the BIOS boot hang.

@@ -62,6 +62,10 @@ con "installed-disk report hook, phase $PHASE"
     done
     echo "## tc-wireless after ${n} s"; cat /tmp/tc-wireless.log 2>&1
     echo "bluetoothd pid: $(pidof bluetoothd)"
+    # QEMU's network card is up (user networking, DHCP), so no Network check window opens 15 s later.
+    sleep 20
+    echo "## windows after 20 s"; ps | grep -E 'aterm' | grep -v grep
+    echo "## tc-net"; su tc -c tc-net; echo "TCNET_EXIT=$?"
     echo "## explicit verify"
     tc-install-disk --verify < /dev/null
     echo "VERIFY_EXIT=$?"

@@ -1,7 +1,7 @@
 #!/bin/sh
-# QA harness only. Lives in TEST images (the stick's tce/mydata.tgz, or the results disk's tce/ when the ISO
-# is booted as a CD), never on a real stick. Tiny Core restores mydata.tgz at boot and runs /opt/bootlocal.sh,
-# which runs this as root. It reads the phase from the results disk (label QARESULT), runs that phase's
+# QA harness only. Lives in TEST images (qa-hook.tcz in the test stick's and test ISO's cde/), never on a real
+# stick. The extension's install script adds this to /opt/bootlocal.sh, which Tiny Core runs as root late in
+# the boot. It reads the phase from the results disk (label QARESULT), runs that phase's
 # installer tests with the answers piped to stdin, writes every output and exit code to the results disk,
 # and powers off. Nobody types anything: tests/qa_auto.py reads the results disk after QEMU exits.
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/usr/sbin:/bin:/usr/bin
@@ -19,7 +19,7 @@ done
 mkdir -p "$R"; mount "$DEV" "$R" || { con "cannot mount $DEV"; poweroff; exit 1; }
 PHASE=$(tr -d '\r\n' < "$R/phase.txt")
 TCE=$(readlink /etc/sysconfig/tcedir)
-QADIR=$(dirname "$TCE")/qa
+QADIR=$R/qa                     # qa_auto.py puts the installed disk's hook (disk-mydata.tgz) there
 STICKPART=$(blkid -L TINYCOREPUR || true)
 STICK=$(awk -v d="$STICKPART" '$1 == d { print $2; exit }' /proc/mounts)
 say "stick test hook, phase $PHASE, tce dir $TCE, stick ${STICKPART:-none} at ${STICK:-?}, cde $(cat /etc/sysconfig/cde 2>/dev/null)"
@@ -121,6 +121,32 @@ M)
     cp "$L" "$R/M1-log.txt" 2>/dev/null
     for p in $(ps | awk '/[t]c-install-disk/ { print $1 }'); do kill "$p"; done
     ;;
+R)
+    # Reinstall: the stick booted with its Install entry next to a disk that already holds a Tiny Core install
+    # (tce dir with onboot.lst and extensions, a mydata.tgz backup). The stick must load nothing from that disk.
+    n=0
+    while :; do
+        L=$(newest_log)
+        [ -n "$L" ] && grep -qE '=== \[4/9\]|^ABORT' "$L" && break
+        n=$((n + 1)); [ "$n" -gt 400 ] && break
+        sleep 1
+    done
+    sleep 5
+    say "R: installer log ${L:-none} after ${n} s"
+    OLD=$(dev HPQA-REINSTALL)
+    lp=$(awk '$2 == "/tmp/tcloop/tc-auto-install" { print $1; exit }' /proc/mounts)
+    {
+        echo "cmdline: $(cat /proc/cmdline)"
+        echo "tcedir: $TCE"
+        echo "old disk: $OLD"
+        echo "## mounted from the old disk"; grep "^/dev/$OLD" /proc/mounts; echo "## end"
+        echo "restored marker: $([ -e /home/tc/qa-restored-marker ] && echo yes || echo no)"
+        echo "tc-auto-install.tcz: $(cat "/sys/block/${lp#/dev/}/loop/backing_file" 2>&1)"
+        echo "## processes"; ps | grep -E 'aterm|tc-install-disk' | grep -v grep
+    } > "$R/R1-state.txt" 2>&1
+    cp "$L" "$R/R1-log.txt" 2>/dev/null
+    for p in $(ps | awk '/[t]c-install-disk/ { print $1 }'); do kill "$p"; done
+    ;;
 B)
     HP=$(dev HPQA-LUKS-8G)
     old_entry "$HP"
@@ -186,9 +212,17 @@ W)
         sleep 1
     done
     sleep 3
+    # Booted without a network card (-nic none): 15 s after tc-wireless the desktop opens the Network check.
+    m=0
+    until grep -q 'opening the Network check window' /tmp/tc-wireless.log 2>/dev/null; do
+        m=$((m + 1)); [ "$m" -gt 60 ] && break
+        sleep 1
+    done
+    sleep 3
     {
-        echo "## tc-wireless after ${n} s"; cat /tmp/tc-wireless.log
+        echo "## tc-wireless after ${n} s (+${m} s)"; cat /tmp/tc-wireless.log
         echo "## processes"; ps | grep -E 'bluetoothd|dbus-daemon|aterm|wifi' | grep -v grep
+        echo "## tc-net"; su tc -c tc-net; echo "TCNET_EXIT=$?"
         echo "bluetoothd pid: $(pidof bluetoothd)"
         echo "filetool.lst has var/lib/bluetooth: $(grep -cx 'var/lib/bluetooth' /opt/.filetool.lst)"
         echo "## bluetoothctl show"; su tc -c "timeout 15 bluetoothctl show" 2>&1

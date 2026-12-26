@@ -2,8 +2,8 @@
 """Non-interactive QEMU tests for tc-auto-install.   usage: tests/qa_auto.py [SESSION...]   (default: all, in order)
 
 Nothing is typed into a VM. Each session writes its phase letter to a fresh results disk (FAT, label QARESULT)
-and boots; a QA hook in the test image (tests/qa-hooks/, restored from mydata.tgz) runs the phase with the
-answers piped to stdin, writes to the results disk and powers off. This script then reads the results disk and
+and boots; a QA hook in the test image (tests/qa-hooks/: qa-hook.tcz on the test stick and test ISO, mydata.tgz
+on an installed disk) runs the phase with the answers piped to stdin, writes to the results disk and powers off. This script then reads the results disk and
 the serial log and prints every check as got vs expected. Exit 1 if any check failed.
 
 Run tests/make_fixtures.sh first. Needs qemu-system-x86_64, OVMF (ovmf package), SeaBIOS, mtools, dosfstools.
@@ -14,11 +14,14 @@ M  stick booted with the "Install Tiny Core" menu entry: the guided installer op
 B  stick + LUKS disk: install (auto target, ERASE), SIGHUP to the whole process group in stage 6
 C  the installed disk alone: boots via the "Tiny Core" entry, first-boot check window says VERIFIED
 D  installed disk + the stick attached: still boots from the disk
+R  a copy of that installed disk + the stick's Install entry (a reinstall): nothing loads from the old disk
+   (tce dir, extensions, mydata.tgz), and the installer offers it as the target
 F  stick + blank disk: --bios --home         G, G2  that disk under SeaBIOS twice: /home/tc survives
 H  stick + NVMe disk + ext4 data disk: two candidates; guided install to the NVMe disk
 I  the NVMe disk alone                       K  the ISO as a CD under SeaBIOS: install to a blank disk
-L  that disk alone under SeaBIOS             W  stick, normal boot: Wi-Fi and Bluetooth extensions, drivers,
-                                                firmware files, bluetoothd, no Wi-Fi window without a device
+L  that disk alone under SeaBIOS             W  stick, normal boot, no network card: Wi-Fi and Bluetooth
+                                                extensions, drivers, firmware files, bluetoothd, no Wi-Fi window
+                                                without a device, the Network check window (tc-net) instead
 """
 import glob
 import hashlib
@@ -32,7 +35,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QA = os.environ.get("QA", os.path.expanduser("~/tc-qa"))
 IMG = f"{QA}/img"
-ISO = os.environ.get("ISO", f"{REPO}/out/TinyCorePure64-17.0-autoinstall.iso")
+TESTISO = f"{IMG}/test.iso"     # the ISO plus the QA hook extension (make_fixtures.sh)
 CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 FAILS = []
 # snapshot: guest writes (installer logs) go to a temporary overlay, so sessions can share the stick image
@@ -60,8 +63,10 @@ def sha256(path):
     return h.hexdigest()
 
 
-def boot(name, phase, drives, vars_from=None, uefi=True, timeout=1200, res_tce=False):
-    """Boot until the guest powers off (or timeout). Returns (serial text, {results file: text})."""
+def boot(name, phase, drives, vars_from=None, uefi=True, timeout=1200, res_qa=False, nic=True):
+    """Boot until the guest powers off (or timeout). Returns (serial text, {results file: text}).
+    res_qa: the results disk carries qa/disk-mydata.tgz, the hook qa-test copies onto a disk it installs.
+    nic: QEMU's default network card (e1000e, user networking with DHCP); False boots with none."""
     out = f"{QA}/runs/{name}"
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
@@ -69,13 +74,12 @@ def boot(name, phase, drives, vars_from=None, uefi=True, timeout=1200, res_tce=F
     subprocess.run(["mkfs.vfat", "-C", "-n", "QARESULT", res, "65536"], check=True, stdout=subprocess.DEVNULL)
     open(f"{out}/phase.txt", "w").write(phase + "\n")
     subprocess.run(["mcopy", "-i", res, f"{out}/phase.txt", "::/phase.txt"], check=True)
-    if res_tce:   # the stick and ISO have no tce dir: the results disk carries the QA hook and becomes the tce dir
-        subprocess.run(["mmd", "-i", res, "::/tce", "::/qa"], check=True)
-        subprocess.run(["mcopy", "-i", res, f"{QA}/mydata-stick.tgz", "::/tce/mydata.tgz"], check=True)
+    if res_qa:
+        subprocess.run(["mmd", "-i", res, "::/qa"], check=True)
         subprocess.run(["mcopy", "-i", res, f"{QA}/mydata-disk.tgz", "::/qa/disk-mydata.tgz"], check=True)
     args = ["qemu-system-x86_64", "-machine", "q35", "-m", "1536", "-smp", "2", "-accel", "tcg",
             "-display", "none", "-vga", "std", "-device", "qemu-xhci,id=xhci", "-no-reboot",
-            "-serial", f"file:{out}/serial.log", "-monitor", "none"]
+            "-serial", f"file:{out}/serial.log", "-monitor", "none"] + ([] if nic else ["-nic", "none"])
     if uefi:
         shutil.copy(vars_from or "/usr/share/OVMF/OVMF_VARS_4M.fd", f"{out}/vars.fd")
         args += ["-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
@@ -139,7 +143,7 @@ def refused(r, name, text):
 # ---------------------------------------------------------------------------------------------------------
 def session_A():
     before = {d["file"]: sha256(d["file"]) for d in (HP, SMALL)}
-    serial, r = boot("A", "A", [dict(STICK, boot=0), HP, SMALL], res_tce=True)
+    serial, r = boot("A", "A", [dict(STICK, boot=0), HP, SMALL], res_qa=True)
     after = {f: sha256(f) for f in before}
     print(r.get("qa-test.log", "(no qa-test.log)"))
     check("A: tc-install-disk is on the PATH (tc-auto-install.tcz loaded at boot)",
@@ -191,7 +195,7 @@ def session_M():
     shutil.copy(HP["file"], hpm)
     before = sha256(hpm)
     serial, r = boot("M", "M", [{"file": f"{IMG}/stick-menu.img", "usb": True, "boot": 0, "snapshot": True},
-                                {"file": hpm, "model": "HPQA-LUKS-8G"}], res_tce=True)
+                                {"file": hpm, "model": "HPQA-LUKS-8G"}], res_qa=True)
     print(r.get("qa-test.log", "(no qa-test.log)"))
     ps, log = r.get("M1-ps.txt", ""), r.get("M1-log.txt", "")
     print(ps)
@@ -206,7 +210,7 @@ def session_M():
 
 
 def session_B():
-    serial, r = boot("B", "B", [dict(STICK, boot=0), HP], res_tce=True)
+    serial, r = boot("B", "B", [dict(STICK, boot=0), HP], res_qa=True)
     print(r.get("qa-test.log", "(no qa-test.log)"))
     log = r.get("B1-log.txt", "")
     print(log[-2500:])
@@ -270,6 +274,12 @@ def installed_checks(name, serial, r, model, first_boot, uefi=True, stick_attach
     check(f"{name}: tc-wireless at desktop start: bluetoothd running, no Wi-Fi device, so no Wi-Fi menu",
           ("bluetoothd running" in rep, bool(re.search(r"^bluetoothd pid: \d+", rep, re.M)),
            "no wireless device after 20 s" in rep, "asking for the Wi-Fi menu" in rep), (True, True, True, False))
+    win = rep.split("## windows after 20 s")[1].split("## tc-net")[0] if "## windows after 20 s" in rep else None
+    check(f"{name}: online over the network card, so no Network check window",
+          (win is not None, "Network check" in (win or ""), "opening the Network check window" in rep), (True, False, False))
+    check(f"{name}: tc-net: eth0 wired, e1000e, cable yes, a DHCP address; no Wi-Fi hardware",
+          (bool(re.search(r"^  eth0  wired  driver e1000e  cable: yes  address 10\.0\.2\.\d+$", rep, re.M)),
+           "  Wi-Fi: none found" in rep), (True, True))
 
 
 def session_C():
@@ -283,8 +293,64 @@ def session_D():
     installed_checks("D", serial, r, HP["model"], first_boot=False, stick_attached=True)
 
 
+def install_state(img):
+    """An installed disk's content: GPT sectors, the ESP's bytes, the ext4 UUID and label, the /tce listing, and
+    onboot.lst and mydata.tgz. Like ext_state, not a whole-image hash: the boot-time scan for a cde dir (when no CD
+    is found) mounts every partition, which rewrites the ext4 superblock's mount count and time. That count is
+    printed, not compared."""
+    sh = lambda c: subprocess.run(c, shell=True, capture_output=True, text=True).stdout
+    first = lambda n: int(re.search(r"^First sector: (\d+)", sh(f"sgdisk -i {n} {img}"), re.M).group(1))
+    last1 = int(re.search(r"^Last sector: (\d+)", sh(f"sgdisk -i 1 {img}"), re.M).group(1))
+    ext = f"'{img}?offset={first(2) * 512}'"
+    gpt = sh(f"head -c 17408 {img} | sha256sum; tail -c 16896 {img} | sha256sum")
+    esp = sh(f"dd if={img} bs=512 skip={first(1)} count={last1 - first(1) + 1} status=none | sha256sum")
+    stats = sh(f"debugfs -R stats {ext} 2>/dev/null")      # dumpe2fs cannot open IMG?offset=N; debugfs can
+    fs = "".join(l + "\n" for l in stats.splitlines() if re.match(r"Filesystem (volume name|UUID):", l))
+    print("  ext4:", "; ".join(l for l in stats.splitlines() if re.match(r"(Mount count|Last mount time):", l)))
+    files = sh(f"debugfs -R 'ls -l /tce' {ext} 2>/dev/null; debugfs -R 'cat /tce/onboot.lst' {ext} 2>/dev/null | sha256sum;"
+               f" debugfs -R 'cat /tce/mydata.tgz' {ext} 2>/dev/null | sha256sum")
+    return gpt, esp, fs, files
+
+
+def session_R():
+    # The disk installed in B, as a computer that already runs Tiny Core: tce dir, onboot.lst, extensions. Its
+    # mydata.tgz is swapped for one holding a marker file, which shows up in /home/tc only if it was restored.
+    old = f"{IMG}/reinstall.img"
+    subprocess.run(["cp", "--sparse=always", HP["file"], old], check=True)
+    info = subprocess.run(["sgdisk", "-i", "2", old], capture_output=True, text=True, check=True).stdout
+    off = int(re.search(r"^First sector: (\d+)", info, re.M).group(1)) * 512
+    os.makedirs(f"{QA}/marker/home/tc", exist_ok=True)
+    open(f"{QA}/marker/home/tc/qa-restored-marker", "w").write("restored from the old disk's mydata.tgz\n")
+    subprocess.run(["tar", "--owner=1001", "--group=50", "-czf", f"{QA}/marker.tgz", "-C", f"{QA}/marker", "home"], check=True)
+    open(f"{QA}/marker.cmds", "w").write(f"rm /tce/mydata.tgz\nwrite {QA}/marker.tgz /tce/mydata.tgz\n")
+    subprocess.run(["debugfs", "-w", "-f", f"{QA}/marker.cmds", f"{old}?offset={off}"], check=True, capture_output=True)
+    ls = subprocess.run(["debugfs", "-R", "ls -l /tce", f"{old}?offset={off}"], capture_output=True, text=True).stdout
+    check("R: the old disk has a tce dir with onboot.lst, optional/ and the marker mydata.tgz",
+          [n for n in ("onboot.lst", "optional", "mydata.tgz") if not re.search(rf"\s{n}$", ls, re.M)], [])
+    before = install_state(old)
+    serial, r = boot("R", "R", [{"file": f"{IMG}/stick-menu.img", "usb": True, "boot": 0, "snapshot": True},
+                                {"file": old, "model": "HPQA-REINSTALL"}], res_qa=True)
+    print(r.get("qa-test.log", "(no qa-test.log)"))
+    st, log = r.get("R1-state.txt", ""), r.get("R1-log.txt", "")
+    print(st)
+    print(log[-2500:])
+    check("R: booted with tcinstall tce=/tce norestore", bool(re.search(r"^cmdline: .* tcinstall tce=/tce norestore", st, re.M)), True)
+    check("R: tce dir /tmp/tce, not the old disk's", bool(re.search(r"^tcedir: /tmp/tce$", st, re.M)), True)
+    mounted = st.split("## mounted from the old disk")[1].split("## end")[0].strip() if "## end" in st else None
+    check("R: no partition of the old disk is mounted", mounted, "")
+    check("R: the old disk's mydata.tgz was not restored", "restored marker: no" in st, True)
+    check("R: tc-auto-install.tcz came from the stick's cde/optional",
+          bool(re.search(r"^tc-auto-install.tcz: /mnt/\w+/cde/optional/tc-auto-install.tcz$", st, re.M)), True)
+    check("R: the installer offered the old disk and waits at the confirmation (no ABORT)",
+          (bool(re.search(r"/dev/sd\w+ .*HPQA-REINSTALL  <- can be the target", log)),
+           bool(re.search(r"target: /dev/sd\w+ \(the only internal disk", log)), "=== [4/9] Confirmation" in log, "ABORT" in log),
+          (True, True, True, False))
+    check("R: old disk unchanged (GPT, ESP, ext4 UUID and label, /tce listing, onboot.lst, mydata.tgz)", install_state(old), before)
+    os.remove(old)
+
+
 def session_F():
-    serial, r = boot("F", "F", [dict(STICK, boot=0), BIOS8, SMALL], res_tce=True)
+    serial, r = boot("F", "F", [dict(STICK, boot=0), BIOS8, SMALL], res_qa=True)
     print(r.get("qa-test.log", "(no qa-test.log)"))
     t = r.get("F1-install.txt", "")
     check("F1 --bios --home: exit 0, extlinux, Installed", (exit_of(t), "+ extlinux --install" in t, "Installed." in t), (0, True, True))
@@ -328,7 +394,7 @@ def ext_state(img):
 
 def session_H():
     before = ext_state(EXT["file"])
-    serial, r = boot("H", "H", [dict(STICK, boot=0), NVME, EXT], res_tce=True)
+    serial, r = boot("H", "H", [dict(STICK, boot=0), NVME, EXT], res_qa=True)
     print(r.get("qa-test.log", "(no qa-test.log)"))
     t = r.get("H1-auto.txt", "")
     check("H1 two internal disks, no --disk: exit 1 naming both",
@@ -354,7 +420,7 @@ def session_I():
 
 
 def session_K():
-    serial, r = boot("K", "K", [{"file": ISO, "cd": True, "boot": 0}, ISOK], uefi=False, res_tce=True)
+    serial, r = boot("K", "K", [{"file": TESTISO, "cd": True, "boot": 0}, ISOK], uefi=False, res_qa=True)
     print(r.get("qa-test.log", "(no qa-test.log)"))
     t = r.get("K1-auto-dry.txt", "")
     check("K1: BIOS boot turns on --bios, logs go to /tmp (read-only medium)", (exit_of(t),
@@ -372,7 +438,7 @@ def session_L():
 
 
 def session_W():
-    serial, r = boot("W", "W", [dict(STICK, boot=0)], res_tce=True)
+    serial, r = boot("W", "W", [dict(STICK, boot=0)], res_qa=True, nic=False)
     print(r.get("qa-test.log", "(no qa-test.log)"))
     w1, w2, w3, w4 = (r.get(f, "") for f in ("W1-wireless.txt", "W2-extensions.txt", "W3-modules.txt", "W4-firmware.txt"))
     print(w1, w2, w3, w4, sep="\n")
@@ -381,6 +447,11 @@ def session_W():
     check("W1: bluetoothd and dbus-daemon processes, no Wi-Fi setup window",
           (bool(re.search(r"^bluetoothd pid: \d+", w1, re.M)), "dbus-daemon" in w1, "Wi-Fi setup" in w1), (True, True, False))
     check("W1: bluetoothctl reaches bluetoothd (no controller in QEMU)", "No default controller available" in w1, True)
+    check("W1: offline, so the desktop opened the Network check window running tc-net",
+          ("opening the Network check window" in w1, bool(re.search(r"aterm .*-title Network check -e sh -c tc-net", w1))), (True, True))
+    check("W1: tc-net: no network devices, no Wi-Fi hardware, not online (exit 1), says what to do",
+          ("Network devices:\n  none\n" in w1, "  Wi-Fi: none found" in w1, "TCNET_EXIT=1" in w1,
+           "No Wi-Fi hardware found" in w1, "Tiny Core sees no network hardware at all." in w1), (True, True, True, True, True))
     check("W1: /var/lib/bluetooth is in the Backup list", "filetool.lst has var/lib/bluetooth: 1" in w1, True)
     entries = re.search(r"onboot.lst: \S+, (\d+) entries", w2)
     check("W2: onboot.lst has the base, Wi-Fi/Bluetooth and installer entries (more than 60)", bool(entries) and int(entries.group(1)) > 60, True)
@@ -393,7 +464,7 @@ def session_W():
     check("W4: 17 firmware families checked", len(re.findall(r"^firmware \S+: \d+$", w4, re.M)), 17)
 
 
-ORDER = ["A", "M", "B", "C", "D", "F", "G", "G2", "H", "I", "K", "L", "W"]
+ORDER = ["A", "M", "B", "C", "D", "R", "F", "G", "G2", "H", "I", "K", "L", "W"]
 
 if __name__ == "__main__":
     for s in sys.argv[1:] or ORDER:

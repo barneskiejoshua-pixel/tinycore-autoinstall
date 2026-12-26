@@ -365,13 +365,21 @@ say "  memory:   $(awk '/^MemTotal:/ { printf "%d MB", $2 / 1024 }' /proc/meminf
 
 # ---------------------------------------------------------------------------------------------------------
 stage 2 "Disks"
-BOOT_DISKS=$(disk_of "$(mount_source "$MEDIUM")")
-TCEDIR=$(readlink /etc/sysconfig/tcedir 2>/dev/null || true)   # tc-config links it to the tce dir in use
-case "$TCEDIR" in /mnt/*) BOOT_DISKS="$BOOT_DISKS $(disk_of "$(mount_source "$TCEDIR")")" ;; esac
+MEDIUM_DISK=$(disk_of "$(mount_source "$MEDIUM")")
+BOOT_DISKS=$MEDIUM_DISK
+# The tce dir in use (tc-config links it) is never a target either. The stick's menu entries boot with
+# tce=/tce norestore, so it is /tmp/tce there; a tce dir on another disk means this boot loaded extensions
+# from that disk (an older install, found by Tiny Core's tce dir scan), and erasing it would pull them away.
+TCEDIR=$(readlink /etc/sysconfig/tcedir 2>/dev/null || true)
+TCE_DISK=""
+case "$TCEDIR" in /mnt/*) TCE_DISK=$(disk_of "$(mount_source "$TCEDIR")"); BOOT_DISKS="$BOOT_DISKS $TCE_DISK" ;; esac
+TCE_HINT="restart from the stick's menu (its entries never load anything from the computer's disks)"
 CANDIDATES=""
 for n in $(all_disks); do
     tag=""
-    if is_boot_disk "$n"; then tag="  <- booted from this one, never a target"
+    if [ -n "$TCE_DISK" ] && [ "$n" = "$TCE_DISK" ] && [ "$n" != "$MEDIUM_DISK" ]; then
+        tag="  <- this boot loaded extensions from it ($TCEDIR), so not a target now: $TCE_HINT"
+    elif is_boot_disk "$n"; then tag="  <- booted from this one, never a target"
     elif eligible "$n"; then tag="  <- can be the target"; CANDIDATES="$CANDIDATES $n"
     elif [ "$(bytes_of "$n")" -lt "$MIN_BYTES" ]; then tag="  (under 2 GB)"
     else tag="  (USB or removable: only with --disk)"; fi
@@ -386,6 +394,8 @@ if [ -n "$DISK" ]; then
     [ -b "$DISK" ] || die "$DISK is not a block device"
     [ -d "/sys/block/$NAME" ] || die "$DISK is not a whole disk (a partition?). Pass the disk itself, e.g. /dev/sda"
     case "$NAME" in loop*|ram*|zram*|sr*|fd*) die "$DISK is not a real disk" ;; esac
+    [ -n "$TCE_DISK" ] && [ "$NAME" = "$TCE_DISK" ] && [ "$NAME" != "$MEDIUM_DISK" ] &&
+        die "this boot loaded its extensions from $DISK ($TCEDIR), so it cannot be erased now: $TCE_HINT. Refusing."
     is_boot_disk "$NAME" && die "$DISK is the disk this system booted from (the USB stick). Refusing."
     BYTES=$(bytes_of "$NAME")
     [ "$BYTES" -ge "$MIN_BYTES" ] || die "$DISK is $(human "$BYTES") ($BYTES bytes), under the 2 GB minimum. Refusing."
@@ -396,6 +406,8 @@ elif [ $# = 1 ]; then
     say ""
     say "  target: $DISK (the only internal disk of 2 GB or more)"
 elif [ $# = 0 ]; then
+    [ -n "$TCE_DISK" ] && [ "$TCE_DISK" != "$MEDIUM_DISK" ] &&
+        die "the only internal disk, /dev/$TCE_DISK, holds the tce dir this boot loaded ($TCEDIR): $TCE_HINT."
     die "no internal disk of 2 GB or more was found. If the target is a USB disk, name it: sudo $ME --disk /dev/sdX"
 elif [ "$GUIDED" = 1 ] && [ "$MODE" != check ]; then
     say ""
